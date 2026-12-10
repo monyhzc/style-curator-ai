@@ -9,8 +9,8 @@
 #   4. 自動透過阿里魔搭 (ModelScope) 國內高速 CDN 下載 Qwen3.5-9B 原生基座
 #   5. 自動拉取 GitHub Releases 最新版 patch.tar.gz 權重補丁並解壓校驗
 #   6. 自動執行模型物理融合 (merge_and_unload) 生成獨立單體模型
-#   7. 自動寫入 .env 配置 USE_INT4=true (NF4 雙重量化，峰值顯存 <= 9GB)
-#   8. 自動啟動後台服務並執行 INT4 冒煙打分推理自檢
+#   7. 自動寫入 .env 配置 USE_INT4=false (預設 BF16 全精度)
+#   8. 自動啟動後台服務並執行 BF16 冒煙打分推理自檢
 # ==============================================================================
 
 set -e
@@ -306,11 +306,11 @@ else
     echo "PYTHON_EXEC=$PYTHON_CMD" >> "$ENV_FILE"
 fi
 
-# 確保 USE_INT4=true
+# 預設 BF16 全精度。顯存不夠時再手動把 USE_INT4 改成 true。
 if grep -q "^USE_INT4=" "$ENV_FILE"; then
-    sed -i 's/^USE_INT4=.*/USE_INT4=true/' "$ENV_FILE"
+    sed -i 's/^USE_INT4=.*/USE_INT4=false/' "$ENV_FILE"
 else
-    echo "USE_INT4=true" >> "$ENV_FILE"
+    echo "USE_INT4=false" >> "$ENV_FILE"
 fi
 
 # 確保 BASE_MODEL 指向融合模型 (若完整存在) 或基座模型
@@ -328,12 +328,12 @@ else
     echo "BASE_MODEL=$TARGET_BASE" >> "$ENV_FILE"
 fi
 
-echo -e "✓ ${GREEN}生產配置完成: 監聽端口=${TARGET_PORT} | 登入密碼=${TARGET_TOKEN} | USE_INT4=true${NC}"
+echo -e "✓ ${GREEN}生產配置完成: 監聽端口=${TARGET_PORT} | 登入密碼=${TARGET_TOKEN} | USE_INT4=false (BF16)${NC}"
 
 # ------------------------------------------------------------------------------
 # 步驟 6: 啟動後台服務並執行 INT4 量化推理自檢
 # ------------------------------------------------------------------------------
-echo -e "\n${BLUE}⏳ [步驟 6/6] 啟動後台服務並執行 INT4 顯存與推理自檢...${NC}"
+echo -e "\n${BLUE}⏳ [步驟 6/6] 啟動後台服務並執行 BF16 推理自檢...${NC}"
 bash "$DIR/service.sh" restart
 
 echo -e "• 等待服務初始化 (10秒)..."
@@ -347,7 +347,7 @@ else
 fi
 
 # 執行快速打分自檢
-echo -e "\n• 正在執行 INT4 冒煙推理自檢..."
+echo -e "\n• 正在執行 BF16 冒煙推理自檢..."
 "$PYTHON_CMD" -c "
 import os, sys
 from pathlib import Path
@@ -355,11 +355,11 @@ sys.path.insert(0, '$DIR/02_model')
 from core import StyleEngine
 from PIL import Image
 
-print('• 正在測試 INT4 載入與單圖打分...')
-engine = StyleEngine.get_instance(base_model='$SMOKE_BASE', load_in_4bit=True)
+print('• 正在測試 BF16 載入與單圖打分...')
+engine = StyleEngine.get_instance(base_model='$SMOKE_BASE', load_in_4bit=False)
 dummy = Image.new('RGB', (224, 224), color=(200, 100, 50))
 score = engine.predict([(dummy, 'LIFE')])[0]
-print(f'✅ 推理成功！測試樣例打分: {score:.4f} | 引擎已在 INT4 模式下穩定就緒！')
+print(f'✅ 推理成功！測試樣例打分: {score:.4f} | 引擎已在 BF16 全精度下穩定就緒！')
 " || true
 
 # 獲取本機對外 IP
@@ -371,11 +371,11 @@ if [ "$IS_SUDO" = true ] && [ -n "$REAL_USER" ]; then
 fi
 
 echo -e "\n${GREEN}==================================================================${NC}"
-echo -e "${GREEN}🎉 恭喜！Style Curator AI 已全自動完成一鍵部署並以 INT4 運行！${NC}"
+echo -e "${GREEN}🎉 恭喜！Style Curator AI 已全自動完成一鍵部署並以 BF16 全精度運行！${NC}"
 echo -e "${CYAN}• 本地存取位址:    ${GREEN}http://127.0.0.1:${TARGET_PORT}/${NC}"
 echo -e "${CYAN}• 外部/局域網網址:  ${GREEN}http://${LOCAL_IP}:${TARGET_PORT}/${NC}"
 echo -e "${CYAN}• 網頁登入密碼:    ${YELLOW}${TARGET_TOKEN}${NC} (可在 .env 中修改 APP_AUTH_TOKEN)"
-echo -e "${CYAN}• 顯存佔用:        ${GREEN}峰值顯存僅約 8.59 GB (適配 8G/12G/16G/24G+ 顯卡)${NC}"
+echo -e "${CYAN}• 顯存佔用:        ${GREEN}BF16 峰值約 18.8 GB。顯存不夠時把 .env 的 USE_INT4 改成 true${NC}"
 echo -e "\n${BLUE}🛠️ 常用操作命令:${NC}"
 echo -e "    bash check.sh         # 一鍵執行 16 項全鏈路功能驗收自檢"
 echo -e "    ./service.sh status   # 檢查服務運行狀態與端口"
