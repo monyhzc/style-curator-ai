@@ -15,6 +15,11 @@
 #   ./update.sh --tag v1.0.0    # 回滚/指定更新到特定 Release 版本的权重
 #   ./update.sh --force         # 即使版本相同也强制重新下载并解压权重
 #   ./update.sh --no-restart    # 更新后不自动重启正在运行的服务
+#   ./update.sh --no-lines      # 更新权重但不下发补丁包内的标定阈值线
+#
+# 说明: 补丁包 (patch.tar.gz) 内除权重外还含 thresholds.json (标定线)。
+#       阶段 2 无论是否重新下载权重，都会把它同步到 03_service/data/thresholds.json，
+#       所以 `--weights-only` 同样会更新线；旧文件自动备份为 thresholds.json.bak。
 # ==============================================================================
 
 set -e
@@ -32,6 +37,7 @@ UPDATE_WEIGHTS=true
 SPECIFIC_TAG=""
 FORCE=false
 AUTO_RESTART=true
+UPDATE_LINES=true
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -55,8 +61,12 @@ while [[ $# -gt 0 ]]; do
       AUTO_RESTART=false
       shift
       ;;
+    --no-lines)
+      UPDATE_LINES=false
+      shift
+      ;;
     -h|--help)
-      echo "用法: $0 [--code-only] [--weights-only] [--tag <version>] [--force] [--no-restart]"
+      echo "用法: $0 [--code-only] [--weights-only] [--tag <version>] [--force] [--no-restart] [--no-lines]"
       exit 0
       ;;
     *)
@@ -102,6 +112,17 @@ if [ "$UPDATE_CODE" = true ]; then
       echo "✓ 代码已是最新 (Commit: ${LOCAL_HASH:0:7})"
     else
       echo "• 发现远端新提交 (${LOCAL_HASH:0:7} -> ${REMOTE_HASH:0:7})，正在拉取..."
+
+      # 线上通过 POST /api/thresholds/calibrate 调线会热改写这个被 git 跟踪的文件，
+      # 使 `git pull --ff-only` 直接失败，导致连权重都下不来。
+      # 先后备本地改动、再还原为仓库版本，标定线由阶段 2 随补丁包统一下发。
+      TH_FILE="03_service/data/thresholds.json"
+      if [ -f "$TH_FILE" ] && ! git diff --quiet HEAD -- "$TH_FILE" 2>/dev/null; then
+        cp "$TH_FILE" "${TH_FILE}.local.bak"
+        git checkout -- "$TH_FILE"
+        echo "⚠️ 检测到本地改写的阈值线，已备份至 ${TH_FILE}.local.bak 并还原为仓库版本"
+      fi
+
       git pull --ff-only origin "$CURRENT_BRANCH"
       echo "✓ 代码更新完成！"
     fi
@@ -222,6 +243,33 @@ except Exception:
       echo "✅ 权重热替换完成！当前版本: ${REMOTE_TAG}"
     else
       echo "✓ 本地权重与远端 Release 一致 (${LOCAL_VERSION})，无需重新下载 128MB 补丁。"
+    fi
+  fi
+
+  # 标定阈值线随补丁包下发：只要 patch/ 里有 thresholds.json 就同步一次，
+  # 与本次是否重新下载权重无关 —— 因此 `--weights-only` 也会更新线。
+  PATCH_LINES="$DIR/patch/thresholds.json"
+  LIVE_LINES="$DIR/03_service/data/thresholds.json"
+  if [ ! -f "$PATCH_LINES" ]; then
+    echo "• 补丁包内未含 thresholds.json（旧版补丁只有权重），跳过标定线同步。"
+    echo "  如需从 Release 连同标定线一起补下，执行: ./update.sh --force"
+  elif [ "$UPDATE_LINES" = false ]; then
+    echo "• 已跳过标定线同步 (--no-lines)"
+  else
+    NEW_SUM=$(md5sum "$PATCH_LINES" | cut -d' ' -f1)
+    OLD_SUM=""
+    if [ -f "$LIVE_LINES" ]; then
+      OLD_SUM=$(md5sum "$LIVE_LINES" | cut -d' ' -f1)
+    fi
+    if [ "$NEW_SUM" = "$OLD_SUM" ]; then
+      echo "✓ 标定线与补丁包一致，无需更新。"
+    else
+      mkdir -p "$(dirname "$LIVE_LINES")"
+      if [ -f "$LIVE_LINES" ]; then
+        cp "$LIVE_LINES" "${LIVE_LINES}.bak"
+      fi
+      cp "$PATCH_LINES" "$LIVE_LINES"
+      echo "✅ 标定线已同步: patch/thresholds.json -> 03_service/data/thresholds.json (旧文件备份为 .bak)"
     fi
   fi
 else

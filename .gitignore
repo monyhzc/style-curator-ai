@@ -14,6 +14,9 @@ patch.bak/
 *.jsonl
 .DS_Store
 
+# update.sh 下发的标定线备份 (thresholds.json.bak / .local.bak)
+03_service/data/*.bak
+
 # Review Workbench Local Data
 03_service/data/reviews.db
 03_service/data/uploads/
